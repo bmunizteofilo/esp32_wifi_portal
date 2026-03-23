@@ -1,0 +1,755 @@
+EXPLICACAO DO CODIGO E FLUXO DO PROJETO
+=======================================
+
+Projeto:
+Este firmware implementa um portal de configuracao Wi-Fi para ESP32-S3.
+O dispositivo sobe uma rede propria para provisionamento, recebe SSID e senha pela pagina web, testa a conexao antes de salvar na NVS, conecta na rede da casa e, quando recebe IP, tambem fica acessivel por:
+
+http://esp32.local
+
+Importante:
+Antes, quase toda a logica estava concentrada em um unico arquivo.
+Agora o projeto foi reorganizado em modulos, e isso muda bastante a forma correta de entender o codigo.
+
+
+1. VISAO GERAL DA NOVA ARQUITETURA
+----------------------------------
+
+Hoje o projeto esta dividido assim:
+
+1. main/main.c
+2. main/wifi_manager.h
+3. main/wifi_manager.c
+4. main/web_portal.h
+5. main/web_portal.c
+
+Separacao de responsabilidades:
+
+main.c
+- apenas inicializa o sistema
+- sobe os modulos principais
+
+wifi_manager.c
+- cuida de Wi-Fi
+- cuida da NVS
+- cuida de credenciais salvas e pendentes
+- trata eventos de conexao
+- inicia mDNS
+- monta o estado atual da conectividade
+
+web_portal.c
+- cuida da pagina HTML
+- cuida do JavaScript do frontend
+- cuida dos endpoints HTTP
+- converte requisicoes do navegador em chamadas para o wifi_manager
+
+Essa divisao torna o projeto:
+- mais organizado
+- mais facil de manter
+- mais facil de expandir
+- mais facil de documentar
+
+
+2. FLUXO GERAL DO SISTEMA
+-------------------------
+
+Fluxo completo:
+
+1. O ESP liga.
+2. app_main() inicializa a NVS.
+3. app_main() chama wifi_manager_init().
+4. O wifi_manager:
+   - carrega credenciais salvas
+   - cria o AP de configuracao
+   - prepara a STA
+   - registra os handlers de eventos
+   - inicia o Wi-Fi em modo AP+STA
+5. app_main() chama web_portal_start().
+6. O web_portal:
+   - sobe o servidor HTTP
+   - registra as rotas
+   - serve a pagina HTML
+7. O usuario entra no Wi-Fi do ESP.
+8. O usuario abre a pagina web.
+9. O usuario envia SSID e senha.
+10. O web_portal entrega esses dados para wifi_manager_submit_credentials().
+11. O Wi-Fi tenta conectar.
+12. Se a conexao funcionar:
+    - a credencial e salva na NVS
+    - o ESP recebe IP
+    - o mDNS e iniciado
+13. Se a conexao falhar:
+    - o erro aparece no status
+    - o AP continua ativo
+    - o usuario pode tentar novamente
+
+
+3. ARQUIVOS IMPORTANTES
+-----------------------
+
+main/main.c
+Ponto de entrada da aplicacao.
+
+main/wifi_manager.h
+Interface publica do modulo de rede.
+
+main/wifi_manager.c
+Implementacao do gerenciamento de Wi-Fi, NVS, eventos e mDNS.
+
+main/web_portal.h
+Interface publica do portal HTTP.
+
+main/web_portal.c
+Implementacao da pagina HTML, JavaScript e handlers HTTP.
+
+main/CMakeLists.txt
+Lista os arquivos-fonte do componente principal.
+
+main/idf_component.yml
+Declara a dependencia externa do componente mDNS.
+
+dependencies.lock
+Trava a versao resolvida das dependencias do ESP-IDF Component Manager.
+
+
+4. PAPEL DE CADA MODULO
+-----------------------
+
+4.1 main.c
+
+Objetivo:
+ser o ponto de entrada mais simples possivel.
+
+Este arquivo nao cuida diretamente de:
+- Wi-Fi
+- HTML
+- endpoints
+- NVS de credenciais
+
+Ele apenas:
+- inicializa a NVS global do projeto
+- sobe o wifi_manager
+- sobe o web_portal
+- mantem a tarefa principal viva
+
+Funcao principal:
+
+app_main()
+- inicializa a NVS
+- trata casos em que a NVS precisa ser apagada e recriada
+- chama wifi_manager_init()
+- chama web_portal_start()
+- entra em loop infinito com delay
+
+Esse arquivo e pequeno por design.
+A ideia e que ele seja o “orquestrador” e nada mais.
+
+
+4.2 wifi_manager.h
+
+Objetivo:
+expor a interface publica do modulo de Wi-Fi.
+
+Este arquivo define:
+- tamanhos maximos de buffers
+- a estrutura wifi_manager_status_t
+- as funcoes publicas do modulo
+
+Estrutura publica:
+
+wifi_manager_status_t
+Contem um snapshot do estado atual do Wi-Fi:
+- SSID do AP
+- SSID salvo
+- se existem credenciais salvas
+- SSID pendente
+- se ha uma credencial em teste
+- estado da STA
+- numero de tentativas
+- ultima mensagem de erro
+- IP atual
+- endereco mDNS
+
+Funcoes publicas:
+
+wifi_manager_init()
+Inicializa o subsistema de Wi-Fi.
+
+wifi_manager_submit_credentials()
+Recebe nova credencial e inicia o teste.
+
+wifi_manager_forget_credentials()
+Apaga a rede salva e desconecta a STA.
+
+wifi_manager_get_status()
+Entrega o estado atual para o portal web.
+
+
+4.3 wifi_manager.c
+
+Objetivo:
+concentrar toda a logica de rede e credenciais.
+
+Este e o modulo mais importante do backend.
+Ele cuida de:
+- NVS
+- AP
+- STA
+- eventos de Wi-Fi
+- mDNS
+- estado atual da conectividade
+
+Variaveis internas importantes:
+
+s_wifi_event_group
+Grupo de eventos para sinalizar conexao e falha.
+
+s_ap_netif
+Interface do Access Point.
+
+s_sta_netif
+Interface da Station.
+
+s_has_credentials
+Indica se existe uma credencial valida salva.
+
+s_saved_ssid e s_saved_pass
+Credencial salva em RAM.
+
+s_has_pending_credentials
+Indica se existe uma nova credencial em teste.
+
+s_pending_ssid e s_pending_pass
+Credencial pendente ainda nao confirmada.
+
+s_sta_connected
+Indica se a STA esta conectada.
+
+s_retry_num
+Conta quantas tentativas de reconexao ja aconteceram.
+
+s_last_wifi_error
+Mensagem amigavel de status ou erro.
+
+s_mdns_ready
+Indica se o mDNS ja foi inicializado.
+
+s_switching_network
+Usado para distinguir uma troca voluntaria de rede de uma falha real.
+
+
+5. FUNCOES DO wifi_manager.c
+----------------------------
+
+5.1 wifi_save_credentials()
+
+Funcao:
+salva SSID e senha na NVS.
+
+Fluxo:
+1. abre o namespace "wifi_cfg"
+2. grava SSID
+3. grava senha
+4. faz commit
+5. fecha a NVS
+
+
+5.2 wifi_clear_credentials_nvs()
+
+Funcao:
+remove SSID e senha da NVS.
+
+Fluxo:
+1. abre a NVS
+2. apaga a chave do SSID
+3. apaga a chave da senha
+4. faz commit
+5. fecha a NVS
+
+Essa funcao e usada quando o usuario pede para esquecer a rede.
+
+
+5.3 wifi_update_error_message()
+
+Funcao:
+atualiza a mensagem de status mostrada para o frontend.
+
+Essa mensagem pode ser:
+- "Aguardando configuracao."
+- "Recebeu novas credenciais. Testando conexao antes de salvar."
+- "Conectado ao Wi-Fi com sucesso."
+- "SSID nao encontrado ou fora de alcance."
+- "Senha incorreta ou autenticacao recusada."
+
+
+5.4 wifi_disconnect_reason_to_str()
+
+Funcao:
+traduz os codigos de erro do ESP-IDF para mensagens mais compreensiveis.
+
+Exemplos:
+- AUTH_FAIL -> senha incorreta
+- NO_AP_FOUND -> SSID nao encontrado
+- HANDSHAKE_TIMEOUT -> problema na negociacao de seguranca
+- CONNECTION_FAIL -> conexao falhou
+
+Isso melhora bastante a usabilidade da pagina.
+
+
+5.5 mdns_start_service()
+
+Funcao:
+inicializa o mDNS.
+
+Fluxo:
+1. chama mdns_init()
+2. define hostname como "esp32"
+3. define nome da instancia
+4. publica o servico HTTP na porta 80
+5. marca s_mdns_ready = true
+
+Resultado:
+quando a STA ja tem IP valido, o dispositivo pode ser acessado em:
+http://esp32.local
+
+
+5.6 wifi_load_credentials()
+
+Funcao:
+carrega as credenciais previamente salvas na NVS.
+
+Tambem faz uma limpeza inicial das variaveis em RAM.
+
+Fluxo:
+1. limpa buffers e flags internas
+2. tenta abrir a NVS em modo leitura
+3. tenta ler SSID e senha
+4. se encontrar dados validos:
+   - marca s_has_credentials = true
+   - deixa os dados carregados em RAM
+5. se nao encontrar:
+   - mantem o sistema em modo sem configuracao
+
+
+5.7 wifi_event_handler()
+
+Funcao:
+trata eventos do Wi-Fi e da pilha IP.
+
+Esta e a funcao central do comportamento dinamico da rede.
+
+Eventos tratados:
+
+WIFI_EVENT_AP_STACONNECTED
+- um cliente conectou no AP do ESP
+- gera log
+
+WIFI_EVENT_AP_STADISCONNECTED
+- um cliente saiu do AP
+- gera log
+
+WIFI_EVENT_STA_START
+- a interface STA iniciou
+- se houver credencial salva, tenta conectar
+
+WIFI_EVENT_STA_DISCONNECTED
+- a STA desconectou
+- limpa o bit de conectado
+- interpreta o motivo da falha
+- atualiza a mensagem de erro
+- tenta reconectar ate 10 vezes
+
+Caso especial:
+se o sistema estiver trocando de rede e a desconexao for voluntaria, ele nao trata isso como erro real.
+
+IP_EVENT_STA_GOT_IP
+- a STA recebeu IP
+- zera contador de tentativas
+- marca como conectada
+- salva credencial pendente na NVS, se houver
+- limpa credencial pendente
+- atualiza mensagem para sucesso
+- inicia mDNS
+
+
+5.8 wifi_apply_sta_config()
+
+Funcao:
+monta e aplica a configuracao da interface STA.
+
+Fluxo:
+1. escolhe a credencial certa:
+   - usa a pendente, se existir
+   - senao usa a salva
+2. monta wifi_config_t
+3. desconecta a STA atual, se preciso
+4. aplica a nova configuracao com esp_wifi_set_config()
+
+
+5.9 wifi_manager_init()
+
+Funcao publica:
+inicializa todo o subsistema de Wi-Fi.
+
+Fluxo:
+1. cria grupo de eventos
+2. inicializa esp_netif
+3. cria event loop padrao
+4. cria AP e STA
+5. inicializa o driver Wi-Fi
+6. registra os handlers de eventos
+7. carrega credenciais salvas
+8. configura o AP
+9. define modo AP+STA
+10. se houver credenciais, aplica configuracao da STA
+11. inicia o Wi-Fi
+
+Resultado:
+- o AP de configuracao sobe
+- a STA pode tentar entrar na rede da casa
+
+
+5.10 wifi_manager_submit_credentials()
+
+Funcao publica:
+recebe um novo SSID e senha para teste.
+
+Fluxo:
+1. valida o SSID
+2. copia a nova credencial para a area pendente
+3. marca o sistema como "testando nova configuracao"
+4. limpa bits antigos de status
+5. atualiza a mensagem
+6. aplica a nova configuracao da STA
+7. chama esp_wifi_connect()
+
+Importante:
+essa funcao nao salva na NVS imediatamente.
+Ela apenas testa a credencial.
+
+
+5.11 wifi_manager_forget_credentials()
+
+Funcao publica:
+desconecta e apaga a configuracao salva.
+
+Fluxo:
+1. apaga credenciais da NVS
+2. limpa buffers e flags internas
+3. desconecta a STA
+4. limpa a configuracao da interface STA
+5. atualiza a mensagem de status
+
+Resultado:
+o portal continua ativo, mas o dispositivo deixa de ter rede salva.
+
+
+5.12 wifi_manager_get_status()
+
+Funcao publica:
+preenche a estrutura wifi_manager_status_t com o estado atual.
+
+Essa funcao e usada pelo web_portal para responder o endpoint /status.
+
+
+6. PAPEL DO web_portal.c
+------------------------
+
+Objetivo:
+concentrar toda a interface HTTP e a pagina web.
+
+Este modulo cuida de:
+- HTML
+- CSS
+- JavaScript
+- parsing de formulario
+- rotas HTTP
+- integracao com o wifi_manager
+
+
+7. HTML E FRONTEND EMBUTIDOS
+----------------------------
+
+A variavel INDEX_HTML em web_portal.c contem a pagina completa.
+
+Elementos principais da pagina:
+- formulario de SSID
+- formulario de senha
+- botao salvar e conectar
+- botao desconectar e esquecer rede
+- botao mostrar/ocultar senha
+- painel de status
+- formulario de comando
+
+Comportamento do JavaScript:
+- atualiza o status a cada 3 segundos
+- envia novas credenciais usando fetch
+- nao sai da pagina ao clicar em salvar
+- alterna mostrar e ocultar senha
+- envia comando HTTP
+- envia solicitacao para esquecer a rede
+
+
+8. FUNCOES DO web_portal.c
+--------------------------
+
+8.1 from_hex()
+
+Converte um caractere hexadecimal para numero.
+Usada no decode de formulario.
+
+
+8.2 url_decode()
+
+Decodifica texto URL-encoded.
+Exemplos:
+- "+" vira espaco
+- "%20" vira espaco
+
+
+8.3 form_get_value()
+
+Extrai um campo do corpo enviado em:
+application/x-www-form-urlencoded
+
+Exemplo:
+ssid=MinhaRede&password=12345678
+
+
+8.4 root_get_handler()
+
+Endpoint:
+GET /
+
+Funcao:
+serve a pagina HTML principal.
+
+
+8.5 status_get_handler()
+
+Endpoint:
+GET /status
+
+Funcao:
+consulta o wifi_manager e retorna um JSON com:
+- ap_ssid
+- saved_ssid
+- has_credentials
+- pending_ssid
+- has_pending_credentials
+- sta_connected
+- retry_count
+- last_error
+- ip
+- mdns
+
+
+8.6 wifi_post_handler()
+
+Endpoint:
+POST /wifi
+
+Funcao:
+recebe SSID e senha do formulario.
+
+Fluxo:
+1. le o corpo da requisicao
+2. extrai ssid e password
+3. chama wifi_manager_submit_credentials()
+4. retorna uma mensagem textual para o frontend
+
+Note que:
+o web_portal nao salva nada sozinho.
+Ele delega essa responsabilidade para o wifi_manager.
+
+
+8.7 wifi_forget_post_handler()
+
+Endpoint:
+POST /wifi/forget
+
+Funcao:
+chama wifi_manager_forget_credentials()
+e responde ao navegador que a rede foi esquecida.
+
+
+8.8 command_post_handler()
+
+Endpoint:
+POST /command
+
+Funcao:
+recebe um comando textual simples.
+
+Hoje ele:
+- le o texto
+- registra no log
+- responde confirmacao
+
+Mais para frente, esse endpoint pode acionar:
+- GPIO
+- rele
+- LED
+- motor
+- qualquer outra logica da aplicacao
+
+
+8.9 web_portal_start()
+
+Funcao publica:
+inicializa o servidor HTTP e registra as rotas.
+
+Rotas registradas:
+- GET /
+- GET /status
+- POST /wifi
+- POST /wifi/forget
+- POST /command
+
+
+9. COMO OS MODULOS SE CONVERSAM
+-------------------------------
+
+main.c chama:
+- wifi_manager_init()
+- web_portal_start()
+
+web_portal.c chama:
+- wifi_manager_submit_credentials()
+- wifi_manager_forget_credentials()
+- wifi_manager_get_status()
+
+wifi_manager.c:
+- nao depende do web_portal
+- apenas cuida do estado de rede
+
+Resumo da interacao:
+
+main.c
+-> sobe wifi_manager
+-> sobe web_portal
+
+web_portal
+-> recebe acao do usuario
+-> chama wifi_manager
+
+wifi_manager
+-> altera estado da rede
+-> atualiza status
+
+web_portal
+-> consulta estado
+-> mostra na interface
+
+
+10. FLUXO REAL DE USO
+---------------------
+
+Cenario 1: primeira configuracao
+
+1. O ESP liga.
+2. Nao ha credenciais salvas.
+3. O AP "ESP32S3-Setup" sobe.
+4. O usuario entra no AP.
+5. O usuario abre http://192.168.4.1
+6. O usuario informa SSID e senha.
+7. O web_portal entrega esses dados ao wifi_manager.
+8. O wifi_manager testa a conexao.
+9. Se funcionar:
+   - salva na NVS
+   - conecta a STA
+   - sobe mDNS
+10. O ESP passa a responder tambem em http://esp32.local
+
+
+Cenario 2: reinicializacao com credencial valida
+
+1. O ESP liga.
+2. O wifi_manager carrega a NVS.
+3. O AP sobe.
+4. A STA tenta conectar automaticamente.
+5. Se der certo:
+   - a interface funciona na rede da casa
+   - mDNS fica disponivel
+6. Se falhar:
+   - o AP continua ativo
+   - o usuario pode reconfigurar
+
+
+Cenario 3: credencial incorreta
+
+1. O usuario envia SSID ou senha errados.
+2. O wifi_manager guarda a tentativa como pendente.
+3. O Wi-Fi tenta conectar.
+4. O evento de erro atualiza a mensagem.
+5. A credencial nao e salva na NVS.
+6. O portal continua disponivel.
+
+
+Cenario 4: esquecer rede
+
+1. O usuario clica em "Desconectar e esquecer rede".
+2. O web_portal chama wifi_manager_forget_credentials().
+3. O wifi_manager apaga a NVS da rede.
+4. A STA e desconectada.
+5. O portal continua pronto para nova configuracao.
+
+
+11. POR QUE ESSA NOVA ORGANIZACAO E MELHOR?
+-------------------------------------------
+
+Antes:
+- um arquivo concentrava tudo
+- Wi-Fi, HTML, NVS e HTTP ficavam misturados
+
+Agora:
+- main.c so inicializa
+- wifi_manager cuida da rede
+- web_portal cuida da interface web
+
+Beneficios:
+- melhor manutencao
+- melhor leitura
+- menor acoplamento
+- maior facilidade para evoluir o projeto
+
+Exemplos de evolucao futura:
+- mover o HTML para SD card
+- trocar o frontend sem mexer na logica Wi-Fi
+- adicionar testes ao wifi_manager
+- adicionar novos endpoints no web_portal
+
+
+12. LIMITACOES ATUAIS
+---------------------
+
+O projeto atual ja esta bem melhor estruturado, mas ainda e uma base inicial.
+
+Ainda nao tem:
+- captive portal
+- autenticacao da interface
+- pagina servida do SD card
+- comandos reais de hardware
+- nome mDNS configuravel
+- botao fisico para reset de credenciais
+
+
+13. RESUMO FINAL
+----------------
+
+Hoje o projeto esta organizado assim:
+
+- main.c -> inicializacao
+- wifi_manager.c -> Wi-Fi, NVS, eventos, mDNS e estado
+- web_portal.c -> HTML, JavaScript, endpoints e interacao com usuario
+
+Em outras palavras:
+o firmware ficou modular, mais profissional e mais facil de manter.
+
+O ESP agora se comporta como um dispositivo embarcado configuravel pelo navegador, com:
+- rede propria de setup
+- tentativa segura de conexao
+- persistencia em NVS
+- acesso por mDNS
+- reconfiguracao local
+- possibilidade de expansao futura de forma organizada

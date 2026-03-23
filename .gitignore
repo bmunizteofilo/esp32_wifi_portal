@@ -1,0 +1,32 @@
+# ESP-IDF / CMake build output
+build/
+cmake-build-*/
+
+# Dependency manager output
+managed_components/
+
+# Python / test caches
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*.swo
+
+# Serial monitor / logs / dumps
+*.log
+*.tmp
+*.bak
+*.core
+core.*
+
+# Local environment files
+sdkconfig.old
+sdkconfig.default
+sdkconfig.defaults
+sdkconfig.defaults.*
+
